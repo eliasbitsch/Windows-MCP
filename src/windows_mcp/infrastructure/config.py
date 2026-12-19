@@ -8,6 +8,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from windows_mcp.desktop.control_hotkeys import DEFAULT_HOTKEYS, parse_hotkeys
+from windows_mcp.desktop.control_theme import DEFAULT_STOP_LABEL
+
 
 @dataclass
 class ServerConfig:
@@ -54,6 +57,11 @@ class ControlConfig:
     policy: str = "relaxed"
     # Countdown before AI starts a new control period; 0 disables the prompt.
     consent_countdown_seconds: int = 10
+    # Fork options (see desktop/control_theme.py and desktop/control_hotkeys.py).
+    theme: str = "claude"
+    takeover_hotkeys: list[str] = field(default_factory=lambda: list(DEFAULT_HOTKEYS))
+    key_takeover: bool = True
+    stop_button_label: str = DEFAULT_STOP_LABEL
 
 
 @dataclass
@@ -227,8 +235,30 @@ def load_config(path: Path | None) -> WindowsMCPConfig:
                 raise ValueError(f"control.{key} must be between 40 and 2000")
             setattr(cfg.control, key, value)
 
+    _load_fork_control(control, cfg.control)
+
     cfg.source_path = path
     return cfg
+
+
+def _load_fork_control(control: dict, ctrl: "ControlConfig") -> None:
+    """Fork: [control] theme, takeover_hotkeys, key_takeover, stop_button_label."""
+    if "theme" in control:
+        theme = _strict_string(control["theme"], "control.theme")
+        if theme not in ("claude", "upstream"):
+            raise ValueError("control.theme must be claude or upstream")
+        ctrl.theme = theme
+    if "takeover_hotkeys" in control:
+        hotkeys = control["takeover_hotkeys"]
+        parse_hotkeys(hotkeys)  # Validate now; the server parses again at start.
+        ctrl.takeover_hotkeys = list(hotkeys)
+    if "key_takeover" in control:
+        ctrl.key_takeover = _strict_bool(control["key_takeover"], "control.key_takeover")
+    if "stop_button_label" in control:
+        label = _strict_string(control["stop_button_label"], "control.stop_button_label")
+        if not label.strip():
+            raise ValueError("control.stop_button_label must not be empty")
+        ctrl.stop_button_label = label
 
 
 # TOML basic strings must escape the quote, the backslash and every control
@@ -303,6 +333,15 @@ def write_config(cfg: WindowsMCPConfig, path: Path) -> None:
         control_lines.append(f"enabled = {str(ctrl.enabled).lower()}")
     if ctrl.idle_timeout_seconds != default_ctrl.idle_timeout_seconds:
         control_lines.append(f"idle_timeout_seconds = {ctrl.idle_timeout_seconds}")
+    if ctrl.theme != default_ctrl.theme:
+        control_lines.append(f"theme = {_toml_string(ctrl.theme)}")
+    if ctrl.takeover_hotkeys != default_ctrl.takeover_hotkeys:
+        items = ", ".join(_toml_string(item) for item in ctrl.takeover_hotkeys)
+        control_lines.append(f"takeover_hotkeys = [{items}]")
+    if ctrl.key_takeover != default_ctrl.key_takeover:
+        control_lines.append(f"key_takeover = {str(ctrl.key_takeover).lower()}")
+    if ctrl.stop_button_label != default_ctrl.stop_button_label:
+        control_lines.append(f"stop_button_label = {_toml_string(ctrl.stop_button_label)}")
     if control_lines:
         lines += ["[control]", *control_lines, ""]
 

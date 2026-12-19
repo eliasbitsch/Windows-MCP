@@ -80,3 +80,14 @@ def sample_desktop_state(sample_window):
         active_window=sample_window,
         windows=[sample_window],
     )
+
+
+@pytest.fixture(autouse=True)
+def _fork_upstream_indicator_theme():
+    """Fork: server-lifespan tests switch the overlay to the fork's "claude" theme
+    (the config default); restore upstream's look so later upstream tests see it."""
+    from windows_mcp.desktop import control_overlay, control_theme
+
+    yield
+    control_overlay.configure(theme="upstream")
+    control_theme.set_stop_rect(None)

@@ -4,11 +4,11 @@ import ctypes
 import time
 from typing import Any
 
+from windows_mcp.desktop import control_hotkeys, control_theme
 from windows_mcp.desktop.control_win32 import (
     _CHORD,
     _KeyHookData,
     _MouseHookData,
-    _key,
     _mouse_button,
     _read_raw_mouse,
     _user32,
@@ -56,6 +56,25 @@ def physical_mouse(owner: Any, code: int, wparam: int, lparam: int) -> int:
                 owner._mouse_down.discard(button[0])
         if active:
             owner._queue(("point", data.pt.x, data.pt.y, int(wparam)))
+        # Fork: a click on the "stop" button takes over like the hotkey; its
+        # release is swallowed too, so no window sees half a click.
+        if button and not button[1] and getattr(owner, "_stop_click", None) == button[0]:
+            owner._stop_click = None
+            return 1
+        if (
+            button
+            and button[1]
+            and owner._suppress
+            and not owner._emergency
+            and not owner._fast_takeover
+            and control_theme.hits_stop_button(point)
+        ):
+            owner._stop_click = button[0]
+            owner._fast_takeover = True
+            owner._suppress = False
+            owner.input_ledger.block_new()
+            owner._queue(("hotkey",))
+            return 1
         if owner._suppress and not owner._emergency:
             if time.monotonic() <= owner._deadline:
                 return 1
@@ -103,15 +122,28 @@ def physical_key(owner: Any, code: int, wparam: int, lparam: int) -> int:
                 owner._quarantine.discard(vk)
                 owner._queue(("key",))  # Idle starts after the last chord key is released.
             return 1
-        if (
+        # Fork: configurable chords (control_hotkeys) and optional any-key takeover.
+        chord = (
+            control_hotkeys.matching_hotkey(
+                getattr(owner, "takeover_hotkeys", (_CHORD,)), vk, owner._pressed
+            )
+            if down and not was_down and not owner._fast_takeover and owner._suppress
+            else None
+        )
+        if chord is None and (
             down
-            and vk == 0x08
             and not was_down
+            and not mode_switch
+            and getattr(owner, "key_takeover", False)
             and not owner._fast_takeover
             and owner._suppress
-            and _CHORD.issubset({_key(held) for held in owner._pressed})
+            and control_hotkeys.is_plain_key(vk)
         ):
-            owner._quarantine.update(held for held in owner._pressed if _key(held) in _CHORD)
+            chord = frozenset(control_hotkeys.generic(held) for held in owner._pressed)
+        if chord is not None:
+            owner._quarantine.update(
+                held for held in owner._pressed if control_hotkeys.generic(held) in chord
+            )
             owner._fast_takeover = True
             owner._suppress = False  # Release first, then tell the coordinator.
             owner.input_ledger.block_new()

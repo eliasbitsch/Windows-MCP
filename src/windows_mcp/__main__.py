@@ -6,6 +6,7 @@ from windows_mcp.infrastructure.config import (
     validate_language,
 )
 from windows_mcp import language as text_language
+from windows_mcp.desktop.control_hotkeys import parse_hotkeys
 from windows_mcp.infrastructure import (
     AuthKeyMiddleware,
     OAuthOnlyMiddleware,
@@ -391,6 +392,12 @@ def _build_mcp() -> FastMCP:
         controller.policy = _control_config.policy
         controller.idle_timeout_seconds = _control_config.idle_timeout_seconds
         controller.consent_countdown_seconds = _control_config.consent_countdown_seconds
+        # Fork: takeover hotkeys, any-key takeover and the indicator theme.
+        controller.takeover_hotkeys = parse_hotkeys(_control_config.takeover_hotkeys)
+        controller.key_takeover = _control_config.key_takeover
+        control_overlay.configure(
+            theme=_control_config.theme, stop_label=_control_config.stop_button_label
+        )
 
         try:
             if controller.enabled:

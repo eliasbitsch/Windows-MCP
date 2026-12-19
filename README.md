@@ -26,6 +26,49 @@
 
 </div>
 
+## Fork changes
+
+This is a personal fork of [CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP),
+branched from upstream tag `v0.9.1` (the release this machine ran before the fork). The
+desktop-control **logic** is upstream's unchanged (consent prompt, mouse-distance takeover,
+idle wait, policies). The fork changes only the **look** of the AI-control indicator and
+adds takeover options. All of it lives in two new modules plus small hooks into upstream
+files, so upstream releases stay mergeable:
+
+| File | Change |
+|---|---|
+| `src/windows_mcp/desktop/control_theme.py` (new) | "claude" look: pulsing orange glow edge (RGB 217,119,87, 34 px), peach arrow with white outline on the real cursor instead of the `AI` glow, orange click ring, small "Claude stoppen" button bottom centre of the primary work area, no notice banner. Still excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`). |
+| `src/windows_mcp/desktop/control_hotkeys.py` (new) | Parses `takeover_hotkeys`; matches chords inside the keyboard hook. |
+| `desktop/control_hooks.py` | Chord check uses `takeover_hotkeys`; optional any-key takeover; a click on the stop button takes over like the hotkey. Keys/clicks that trigger a takeover are swallowed (down and up). |
+| `desktop/control_overlay.py` | `configure(theme, stop_label)`; delegates layer building to the theme; the cursor layer gets an anchor. |
+| `infrastructure/config.py`, `__main__.py` | New `[control]` keys, wired into the coordinator and overlay at startup. |
+
+New `[control]` settings in the config file (fork defaults shown):
+
+```toml
+[control]
+theme = "claude"                 # or "upstream" for the original blue look
+takeover_hotkeys = ["alt+space", "ctrl+alt+shift+backspace"]
+key_takeover = true              # any non-modifier key press takes the desktop back
+stop_button_label = "Claude stoppen"
+```
+
+Hotkeys are `+`-joined names: modifiers `ctrl`, `alt`, `shift`, `win` plus exactly one key
+(`space`, `backspace`, `esc`, `pause`, `f1`-`f24`, `a`-`z`, `0`-`9`, ...). A hotkey only
+acts while AI holds the desktop; then it is swallowed, so `Alt+Space` does not also open
+the window menu or PowerToys Run. Outside AI control it reaches Windows as usual.
+
+Upstream `v0.9.1` does **not** take over on a normal key press: keys are swallowed while
+AI controls and only the chord or a long mouse movement ends control. `key_takeover`
+adds that. The stop button has one honest limit: while AI controls, small physical mouse
+movements are blocked, so in practice moving toward the button already exceeds the mouse
+threshold and takes over; a click on the button (when the cursor is on it) does too.
+
+Coordinator and overlay module defaults stay upstream's (chord only, no key takeover,
+blue look), so the upstream test suite runs unchanged; `tests/test_fork_control.py`
+covers the fork. Update from upstream with `git fetch upstream --tags` and
+`git merge vX.Y.Z`, then run the tests.
+
 **Windows-MCP** is a lightweight, open-source project that enables seamless integration between AI agents and the Windows operating system. Acting as an MCP server bridges the gap between LLMs and the Windows operating system, allowing agents to perform tasks such as **file navigation, application control, UI interaction, QA testing,** and more.
 
 mcp-name: io.github.CursorTouch/Windows-MCP

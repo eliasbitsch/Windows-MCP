@@ -12,7 +12,7 @@ import threading
 import time
 from ctypes import wintypes
 
-from windows_mcp.desktop import flash_overlay
+from windows_mcp.desktop import control_theme, flash_overlay
 from windows_mcp.desktop.control_overlay_art import (
     _BORDER,
     _CURSOR_SIZE,
@@ -71,6 +71,26 @@ _INFINITE = 0xFFFFFFFF
 _QS_ALLINPUT = 0x04FF  # Includes sent messages, so broadcasts to hidden layers never hang.
 _PING_SECONDS = 1.0
 
+# Fork: indicator look ("claude" or "upstream"), set by the server lifespan.
+# The module default stays upstream so upstream tests see upstream art.
+_theme = "upstream"
+_stop_label = control_theme.DEFAULT_STOP_LABEL
+
+
+def configure(*, theme: str = "upstream", stop_label: str | None = None) -> None:
+    """Choose the indicator look before start(); see control_theme."""
+    global _theme, _stop_label
+    if theme not in control_theme.THEMES:
+        raise ValueError(f"unknown control theme {theme!r}")
+    _theme = theme
+    _stop_label = stop_label or control_theme.DEFAULT_STOP_LABEL
+
+
+def _opacity(elapsed: float) -> int:
+    if _theme == "claude":
+        return control_theme.pulse_opacity(elapsed)
+    return _breath_opacity(elapsed)
+
 
 class _Layer:
     def __init__(
@@ -86,6 +106,7 @@ class _Layer:
     ):
         self.x, self.y, self.width, self.height = x, y, width, height
         self.breathes = breathes
+        self.anchor = (width // 2, height // 2)  # Fork: cursor hotspot inside the layer.
         self.class_name = f"WindowsMCPControl_{name}_{id(self):x}"
         self.hwnd, self.instance = flash_overlay._create_layered_window(
             self.class_name, x, y, width, height
@@ -179,6 +200,8 @@ def _build_layers(
     """
     if not rects:
         raise RuntimeError("no display available for AI control indicator")
+    if _theme == "claude":
+        return _build_claude_layers(rects, pending, beat, notice)
     color = _AMBER if pending else _BLUE
     layers: list[_Layer] = []
     try:
@@ -249,6 +272,65 @@ def _build_layers(
         )
         return layers, ring
     except BaseException:
+        for layer in reversed(layers):
+            layer.close()
+        raise
+
+
+def _build_claude_layers(
+    rects: tuple[tuple[int, int, int, int], ...],
+    pending: bool,
+    beat: Callable[[], None] | None,
+    stop_button: bool,
+) -> tuple[list[_Layer], _Layer]:
+    """Fork: orange glow edges, peach cursor and a stop button instead of the notice."""
+    color = _AMBER if pending else control_theme.ORANGE
+    layers: list[_Layer] = []
+    try:
+        for index, (left, top, right, bottom) in enumerate(rects):
+            width, height = right - left, bottom - top
+            border = min(control_theme.GLOW, width // 2, height // 2)
+            if border <= 0:
+                raise RuntimeError("display too small for AI control indicator")
+            strips = (
+                (left, top, width, border, "top"),
+                (left, bottom - border, width, border, "bottom"),
+                (left, top + border, border, height - 2 * border, "left"),
+                (right - border, top + border, border, height - 2 * border, "right"),
+            )
+            for x, y, w, h, side in strips:
+                if w and h:
+                    bitmap = control_theme.edge_bitmap(w, h, side, color)
+                    layers.append(_Layer(x, y, w, h, bitmap, f"{index}_{side}"))
+                    if beat is not None:
+                        beat()
+        control_theme.set_stop_rect(None)
+        if stop_button:
+            x, y = control_theme.button_position()
+            width, height = control_theme.BUTTON_SIZE
+            layers.append(
+                _Layer(
+                    x,
+                    y,
+                    width,
+                    height,
+                    control_theme.button_bitmap(_stop_label),
+                    "stop",
+                    breathes=False,
+                )
+            )
+            control_theme.set_stop_rect((x, y, x + width, y + height))
+        point = wintypes.POINT()
+        if not _user32.GetCursorPos(ctypes.byref(point)):
+            raise RuntimeError("cannot locate cursor for AI control indicator")
+        size, tip = control_theme.CURSOR_SIZE, control_theme.CURSOR_TIP
+        ring = _Layer(
+            point.x - tip[0], point.y - tip[1], size, size, control_theme.cursor_bitmap(), "cursor"
+        )
+        ring.anchor = tip
+        return layers, ring
+    except BaseException:
+        control_theme.set_stop_rect(None)
         for layer in reversed(layers):
             layer.close()
         raise
@@ -477,7 +559,7 @@ class _Indicator:
                             ring.hide()
                             visible = False
                     else:
-                        opacity = _breath_opacity(time.monotonic() - breath_started)
+                        opacity = _opacity(time.monotonic() - breath_started)
                         for layer in layers:
                             if layer.breathes:
                                 layer.set_opacity(opacity)
@@ -492,7 +574,9 @@ class _Indicator:
                         if not amber:
                             point = wintypes.POINT()
                             if _user32.GetCursorPos(ctypes.byref(point)):
-                                ring.move(point.x - _CURSOR_SIZE // 2, point.y - _CURSOR_SIZE // 2)
+                                # Fork: themed cursors put their hotspot off-centre.
+                                ax, ay = getattr(ring, "anchor", (_CURSOR_SIZE // 2,) * 2)
+                                ring.move(point.x - ax, point.y - ay)
                         else:
                             ring.hide()
                 elif visible:
@@ -509,7 +593,9 @@ class _Indicator:
                     frame = int(elapsed / _RIPPLE_SECONDS * _RIPPLE_FRAMES)
                 if 0 <= frame < _RIPPLE_FRAMES:
                     if ripple_layer is None:
-                        ripple_frames = _ripple_frames(_BLUE)
+                        ripple_frames = _ripple_frames(
+                            control_theme.ripple_color() if _theme == "claude" else _BLUE
+                        )
                         ripple_layer = _Layer(
                             0, 0, _RIPPLE_SIZE, _RIPPLE_SIZE, ripple_frames[0], "ripple"
                         )
